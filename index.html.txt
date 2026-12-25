@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Text Bloom 3D</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #050507;
+      color: #fff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      overflow: hidden;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    .hud {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+    }
+    button {
+      background: rgba(255,255,255,0.08);
+      color: #f5d0e6;
+      border: 1px solid rgba(255,255,255,0.16);
+      padding: 8px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      font-size: 13px;
+    }
+    button:hover { background: rgba(255, 79, 163, 0.22); }
+    .window {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(560px, 92vw);
+      background: rgba(18, 18, 22, 0.92);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.7);
+      overflow: hidden;
+      z-index: 10;
+    }
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 12px;
+      background: rgba(255,255,255,0.04);
+      font-size: 12px;
+      color: #aaa;
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .r { background: #ff5f56; } .y { background: #ffbd2e; } .g { background: #27c93f; }
+    pre {
+      padding: 10px 14px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #e8b4d5;
+      overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <button id="replay">Повторить</button>
+    <button id="toggleCode">Скрыть окно кода</button>
+  </div>
+
+  <canvas id="c"></canvas>
+
+  <div class="window" id="codeWin">
+    <div class="bar">
+      <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+      <span>bloom.py — main()</span>
+    </div>
+    <pre>def petal(layer, i, u, v, bloom):
+    phi = i * 2.39996 + layer * 0.45
+    tilt = 0.25 + layer * 0.14 * ease(bloom)
+    return project(rotate_y(surface(u, v), phi), tilt)</pre>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+    const PHRASE = "длятебя";
+    const LAYERS = 7;
+    const PETALS_PER_LAYER = 6;
+
+    let W, H, dpr;
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = canvas.width = Math.floor(innerWidth * dpr);
+      H = canvas.height = Math.floor(innerHeight * dpr);
+    }
+    resize();
+    addEventListener("resize", resize);
+
+    const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    let startTime = performance.now();
+    let particles = [];
+    let dissolved = false;
+
+    function reset() {
+      startTime = performance.now();
+      particles = [];
+      dissolved = false;
+    }
+
+    document.getElementById("replay").onclick = reset;
+    document.getElementById("toggleCode").onclick = (e) => {
+      const win = document.getElementById("codeWin");
+      const hidden = win.style.display === "none";
+      win.style.display = hidden ? "block" : "none";
+      e.target.textContent = hidden ? "Скрыть окно кода" : "Показать окно кода";
+    };
+
+    const light = (() => {
+      const v = [-0.45, -0.7, 0.55];
+      const len = Math.hypot(...v);
+      return v.map(x => x / len);
+    })();
+
+    function drawFrame(now) {
+      const elapsed = (now - startTime) / 1000;
+      const bloomT = clamp(elapsed / 4.2, 0, 1);
+      const bloom = easeOutCubic(bloomT);
+      const dissolveStart = 7.5;
+
+      ctx.fillStyle = "rgba(5, 5, 7, 0.35)";
+      ctx.fillRect(0, 0, W, H);const cx = W * 0.5;
+      const cy = H * 0.43;
+      const scale = Math.min(W, H) * 0.24;
+      const yaw = elapsed * 0.45;
+
+      const points = [];
+      const uSteps = 18;
+      const vSteps = 12;
+
+      for (let layer = 0; layer < LAYERS; layer++) {
+        const layerBloom = clamp((bloom * LAYERS - layer * 0.55) / 1.4, 0, 1);
+        const e = easeOutCubic(layerBloom);
+        if (e <= 0.01) continue;
+
+        const count = PETALS_PER_LAYER + layer;
+        for (let p = 0; p < count; p++) {
+          const baseAngle = p * ((Math.PI * 2) / count) + layer * 0.35 + yaw;
+          const radius = (0.18 + layer * 0.13) * e;
+          const cup = 0.35 + layer * 0.12;
+
+          for (let iu = 0; iu < uSteps; iu++) {
+            const u = iu / (uSteps - 1);
+            const widthProfile = Math.sin(u * Math.PI);
+            for (let iv = 0; iv < vSteps; iv++) {
+              const v = iv / (vSteps - 1);
+              const spread = (v - 0.5) * 1.4 * widthProfile * (0.4 + 0.6 * e);
+              const lift = (u * 0.9 - Math.pow(u, 2) * 0.45) * (0.35 + 0.65 * e) - layer * 0.08;
+
+              // Локальные координаты лепестка
+              const lx = radius + u * 0.55 * e;
+              const ly = -lift * cup;
+              const lz = spread * 0.42;
+
+              // Поворот вокруг Y
+              const cosY = Math.cos(baseAngle);
+              const sinY = Math.sin(baseAngle);
+              const x = lx * cosY - lz * sinY;
+              const z = lx * sinY + lz * cosY;
+              const y = ly;
+
+              // Примерная нормаль для освещения
+              const nx = cosY * 0.5;
+              const ny = -0.75 + u * 0.3;
+              const nz = sinY * 0.5;
+              const nLen = Math.hypot(nx, ny, nz) || 1;
+              const diff = Math.max(0, (nx/nLen)*light[0] + (ny/nLen)*light[1] + (nz/nLen)*light[2]);
+              const rim = Math.pow(1 - Math.abs(nz/nLen), 2.2) * 0.35;
+              const shade = clamp(0.18 + diff * 0.72 + rim, 0.15, 1);
+
+              const sx = cx + x * scale;
+              const sy = cy + y * scale;
+              const ch = PHRASE[(iu * vSteps + iv + layer * 3) % PHRASE.length];
+
+              points.push({ sx, sy, z, shade, ch, layer });
+            }
+          }
+        }
+      }
+
+      points.sort((a, b) => a.z - b.z);
+
+      if (elapsed < dissolveStart) {
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const fontSize = Math.max(11, Math.round(scale * 0.068 * dpr));
+        ctx.font = `600 ${fontSize}px ui-monospace, monospace`;
+
+        for (const pt of points) {
+          const hue = 325 + pt.layer * 4;
+          const lightPct = Math.round(28 + pt.shade * 58);
+          ctx.fillStyle = `hsla(${hue}, 92%, ${lightPct}%, ${0.45 + pt.shade * 0.55})`;
+          ctx.fillText(pt.ch, pt.sx, pt.sy);
+        }
+        ctx.restore();
+      } else {
+        if (!dissolved) {
+          dissolved = true;
+          particles = points.filter((_, i) => i % 2 === 0).map(pt => ({
+            x: pt.sx,
+            y: pt.sy,
+            vx: (Math.random() - 0.5) * 2.4 * dpr,
+            vy: (-0.6 - Math.random() * 1.8) * dpr,
+            alpha: 0.9,
+            size: (2 + Math.random() * 3.5) * dpr,
+            shade: pt.shade
+          }));
+        }
+
+        for (const p of particles) {
+          p.x += p.vx + Math.sin(now * 0.004 + p.y * 0.02) * 0.35;
+          p.y += p.vy;
+          p.alpha *= 0.975;
+          ctx.fillStyle = `rgba(255, ${Math.round(90 + p.shade * 140)}, 195, ${p.alpha})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      requestAnimationFrame(drawFrame);
+    }
+
+    requestAnimationFrame(drawFrame);
+  </script>
+</body>
+</html>

@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>для тебя</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #040205;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d");
+
+    const PATTERN = "для•тебя•";
+    const FINAL_LINES = ["я тебя люблю", "ксюш"];
+
+    const LAYERS = [
+      { k: 3, r: 0.22 },
+      { k: 4, r: 0.34 },
+      { k: 5, r: 0.47 },
+      { k: 5, r: 0.59 }
+    ];
+
+    let W, H, dpr, cols, rows, cellW, cellH;
+    let textMask = new Uint8Array(0);
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = canvas.width = Math.floor(innerWidth * dpr);
+      H = canvas.height = Math.floor(innerHeight * dpr);
+
+      const base = Math.max(9, Math.round(Math.min(W, H) * 0.016));
+      cellH = base;
+      cellW = Math.round(base * 0.68);
+      cols = Math.max(45, Math.floor(W / cellW));
+      rows = Math.max(40, Math.floor(H / cellH));
+
+      buildTextMask();
+    }
+
+    function buildTextMask() {
+      const off = document.createElement("canvas");
+      off.width = cols;
+      off.height = rows;
+      const octx = off.getContext("2d");
+
+      octx.fillStyle = "#000";
+      octx.fillRect(0, 0, cols, rows);
+      octx.fillStyle = "#fff";
+      octx.textAlign = "center";
+      octx.textBaseline = "middle";
+
+      const f1 = Math.max(6, Math.floor(cols / 9.2));
+      const f2 = Math.max(8, Math.floor(cols / 6.5));
+
+      octx.font = `900 ${f1}px system-ui, -apple-system, sans-serif`;
+      octx.fillText(FINAL_LINES[0], cols * 0.5, rows * 0.42);
+
+      octx.font = `900 ${f2}px system-ui, -apple-system, sans-serif`;
+      octx.fillText(FINAL_LINES[1], cols * 0.5, rows * 0.56);
+
+      const data = octx.getImageData(0, 0, cols, rows).data;
+      textMask = new Uint8Array(cols * rows);
+      for (let i = 0; i < cols * rows; i++) {
+        textMask[i] = data[i * 4] > 110 ? 1 : 0;
+      }
+    }
+
+    resize();
+    addEventListener("resize", () => {
+      resize();
+      flowerParticles = null;
+      textParticles = null;
+    });
+
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const mix = (a, b, t) => a + (b - a) * t;
+    const ease = t => {
+      t = clamp(t, 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+
+    const light = (() => {
+      const v = [-0.4, -0.7, 0.55];
+      const l = Math.hypot(...v);
+      return v.map(x => x / l);
+    })();
+
+    function shade(nx, ny, nz) {
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      const diff = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2]);
+      const rim = Math.pow(1 - Math.abs(nz), 2.2) * 0.4;
+      return clamp(0.14 + 0.85 * diff + rim, 0.14, 1.25);
+    }
+
+    function getCharAt(gx, gy) {
+      const idx = (gx + gy * 4) % PATTERN.length;
+      return PATTERN[(idx + PATTERN.length) % PATTERN.length];
+    }
+
+    const t0 = performance.now();
+    let flowerParticles = null;
+    let textParticles = null;
+
+    function render(now) {
+      const cycle = 16.0;
+      const t = ((now - t0) / 1000) % cycle;
+
+      const tBloomEnd = 6.8;
+      const tFlowerBoom = 8.4;
+      const tTextStart = tFlowerBoom - 0.3;
+      const tTextHold = 12.6;
+      const tTextBoom = 15.2;
+
+      if (t < 0.15) {
+        flowerParticles = null;
+        textParticles = null;
+      }
+
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = "rgba(4, 2, 5, 0.45)";
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.font = `600 ${cellH}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      if (t < tFlowerBoom) {
+        const bloom = ease((t - 0.1) / 3.4);
+        const zbuf = new Float32Array(cols * rows).fill(Infinity);
+        const shbuf = new Float32Array(cols * rows).fill(0);
+
+        const cx = cols * 0.5;
+        const cy = rows * 0.48;
+        const scale = Math.min(cols, rows) * 0.48;
+        const yaw = 0.35 + t * 0.25;
+
+        for (let li = 0; li < LAYERS.length; li++) {
+          const { k, r } = LAYERS[li];
+          const layerBloom = ease(bloom * 1.35 - li * 0.15);
+          if (layerBloom <= 0.01) continue;
+
+          const tilt = mix(0.08, 0.32 + li * 0.18, layerBloom);
+          const radius = r * (0.3 + 0.7 * layerBloom);
+
+          for (let i = 0; i < k; i++) {
+            const phi = (Math.PI * 2 * i) / k + li * 0.12 + yaw;
+            const cosP = Math.cos(phi);
+            const sinP = Math.sin(phi);
+
+            const uSteps = 22;
+            const vSteps = 18;
+
+            for (let iu = 0; iu < uSteps; iu++) {
+              const u = iu / (uSteps - 1);
+              const width = (0.32 + Math.sin(u * Math.PI) * 0.65) * layerBloom;
+              const cup = Math.pow(u, 1.3) * (0.32 + li * 0.06) * layerBloom;
+
+              for (let iv = 0; iv < vSteps; iv++) {
+                const v = (iv / (vSteps - 1) - 0.5) * 2;
+                const radial = radius + u * 0.40 * layerBloom;
+                const lx = radial + Math.cos(v * Math.PI * 0.5) * width * 0.2;
+                const lz = v * width * 0.54;
+                const ly = -cup + Math.abs(v) * tilt * 0.34 - li * 0.04;
+
+                const x3 = lx * cosP - lz * sinP;
+                const z3 = lx * sinP + lz * cosP;
+                const y3 = ly * 0.85 + z3 * 0.28;
+                const depth = 2.6 + z3;
+
+                const gx = Math.round(cx + x3 * scale);
+                const gy = Math.round(cy + y3 * scale);
+                if (gx < 0 || gx >= cols || gy < 0 || gy >= rows) continue;
+
+                const idx = gy * cols + gx;
+                if (depth < zbuf[idx]) {
+                  zbuf[idx] = depth;
+                  shbuf[idx] = shade(cosP * 0.6 + v * 0.3, -0.75 + u * 0.4, sinP * 0.6);
+                }
+              }
+            }
+          }
+        }
+
+        if (t < tBloomEnd) {
+          ctx.save();
+          ctx.shadowColor = "rgba(255, 50, 140, 0.4)";
+          ctx.shadowBlur = 4 * dpr;
+
+          for (let gy = 0; gy < rows; gy++) {
+            for (let gx = 0; gx < cols; gx++) {
+              const sh = shbuf[gy * cols + gx];
+              if (sh <= 0) continue;
+
+              const ch = getCharAt(gx, gy);
+              const px = (gx + 0.5) * cellW;
+              const py = (gy + 0.5) * cellH;
+              const hot = sh > 0.92;
+              const lum = hot ? 88 : Math.round(24 + sh * 48);
+              ctx.fillStyle = `hsl(338, ${hot ? 100 : 92}%, ${lum}%)`;
+              ctx.fillText(ch, px, py);
+            }
+          }
+          ctx.restore();
+        } else {
+          if (!flowerParticles) {
+            flowerParticles = [];
+            for (let gy = 0; gy < rows; gy++) {
+              for (let gx = 0; gx < cols; gx++) {
+                const sh = shbuf[gy * cols + gx];
+                if (sh <= 0) continue;
+                const px = (gx + 0.5) * cellW;
+                const py = (gy + 0.5) * cellH;
+                const ang = Math.atan2(py - H * 0.48, px - W * 0.5) + (Math.random() - 0.5) * 0.8;
+                const spd = (1.5 + Math.random() * 6.5) * dpr;
+                flowerParticles.push({
+                  x: px,
+                  y: py,
+                  vx: Math.cos(ang) * spd,
+                  vy: Math.sin(ang) * spd,
+                  ch: getCharAt(gx, gy),
+                  sh
+                });
+              }
+            }
+          }
+
+          const p = clamp((t - tBloomEnd) / (tFlowerBoom - tBloomEnd), 0, 1);
+          const alpha = clamp(1 - p * 1.1, 0, 1);
+
+          for (const pt of flowerParticles) {
+            pt.x += pt.vx;
+            pt.y += pt.vy;
+            pt.vx *= 0.97;
+            pt.vy *= 0.97;
+            ctx.fillStyle = `hsla(338, 95%, ${Math.round(45 + pt.sh * 40)}%, ${alpha})`;
+            ctx.fillText(pt.ch, pt.x, pt.y);
+          }
+        }
+      }
+
+      if (t >= tTextStart) {
+        if (!textParticles) {
+          textParticles = [];
+          for (let gy = 0; gy < rows; gy++) {
+            for (let gx = 0; gx < cols; gx++) {
+              if (!textMask[gy * cols + gx]) continue;
+              const tx = (gx + 0.5) * cellW;
+              const ty = (gy + 0.5) * cellH;
+              const ang = Math.random() * Math.PI * 2;
+              const dist = 120 + Math.random() * 260;
+              textParticles.push({
+                tx, ty,
+                sx: tx + Math.cos(ang) * dist * dpr,
+                sy: ty + Math.sin(ang) * dist * dpr,
+                vx: Math.cos(ang) * (2.0 + Math.random() * 6.0) * dpr,
+                vy: Math.sin(ang) * (2.0 + Math.random() * 6.0) * dpr,
+                ch: getCharAt(gx, gy),
+                hot: Math.random() > 0.72
+              });
+            }
+          }
+        }
+
+        if (t < tTextHold) {
+          const inP = ease(clamp((t - tTextStart) / 1.5, 0, 1));
+          ctx.save();
+          ctx.shadowColor = "rgba(255, 70, 165, 0.55)";
+          ctx.shadowBlur = 6 * dpr;
+
+          for (const pt of textParticles) {
+            const x = mix(pt.sx, pt.tx, inP);
+            const y = mix(pt.sy, pt.ty, inP);
+            ctx.fillStyle = pt.hot
+              ? `rgba(255, 215, 238, ${inP})`
+              : `rgba(255, 85, 165, ${inP})`;
+            ctx.fillText(pt.ch, x, y);
+          }
+          ctx.restore();
+        } else {
+          const boomP = clamp((t - tTextHold) / (tTextBoom - tTextHold), 0, 1);
+          const alpha = clamp(1 - boomP, 0, 1);
+
+          for (const pt of textParticles) {
+            const bx = pt.tx + pt.vx * (t - tTextHold) * 32;
+            const by = pt.ty + pt.vy * (t - tTextHold) * 32;
+            ctx.fillStyle = pt.hot
+              ? `rgba(255, 215, 238, ${alpha})`
+              : `rgba(255, 85, 165, ${alpha})`;
+            ctx.fillText(pt.ch, bx, by);
+          }
+        }
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
